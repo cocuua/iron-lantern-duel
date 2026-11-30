@@ -66,6 +66,8 @@ export function createFighter(fighterId, slot, startX) {
     forgeHeat: false,
     lastMoveName: '',
     lastFrameAdv: null,
+    // 32-frame rolling telemetry tape for live colored Frame Meter (startup/active/recovery/hit/block/parry)
+    frameTape: [],
   };
 }
 
@@ -773,7 +775,16 @@ function applyHit(match, attacker, defender, defenderInput, move, impactX, impac
   defender.hitReactFrames = 9;
   defender.move = null;
   defender.moveKey = null;
-  defender.vx = -defender.facing * (move.pushback * (move.isSuper ? 0.92 : 0.78));
+
+  // Tetsun's Chain Snare yanks the opponent right into close-range combo distance
+  if (move.pullTarget) {
+    const targetX = attacker.x + attacker.facing * 38;
+    defender.x = Math.max(STAGE_LEFT, Math.min(STAGE_RIGHT, defender.x + (targetX - defender.x) * 0.65));
+    defender.vx = -attacker.facing * 2.4;
+    pushCallout(match, attacker.slot, 'CHAIN SNARE!', '#ffd942', impactX, impactY - 22);
+  } else {
+    defender.vx = -defender.facing * (move.pushback * (move.isSuper ? 0.92 : 0.78));
+  }
 
   if (move.wallBounce && defender.hp > 0) {
     defender.state = FIGHTER_STATE.WALL_BOUNCE;
@@ -921,18 +932,67 @@ export function stepCombat(match, p1Input, p2Input, options = {}) {
   const b1 = getFighterBoxes(match.p1);
   const b2 = getFighterBoxes(match.p2);
 
-  if (b1.hitbox && boxesOverlap(b1.hitbox, b2.hurtbox)) {
-    match.p1.moveHit = true;
-    const ix = (Math.max(b1.hitbox.x, b2.hurtbox.x) + Math.min(b1.hitbox.x + b1.hitbox.w, b2.hurtbox.x + b2.hurtbox.w)) / 2;
-    const iy = (Math.max(b1.hitbox.y, b2.hurtbox.y) + Math.min(b1.hitbox.y + b1.hitbox.h, b2.hurtbox.y + b2.hurtbox.h)) / 2;
-    applyHit(match, match.p1, match.p2, p2Input, match.p1.move, ix, iy, false);
+  // Epic Weapon Clash when both melee attack hitboxes collide directly in active frames!
+  if (
+    b1.hitbox &&
+    b2.hitbox &&
+    !match.p1.move?.isThrow &&
+    !match.p2.move?.isThrow &&
+    boxesOverlap(b1.hitbox, b2.hitbox)
+  ) {
+    const cx = (match.p1.x + match.p2.x) / 2;
+    const cy = FLOOR_Y - 34;
+    match.p1.move = null;
+    match.p1.moveKey = null;
+    match.p1.state = FIGHTER_STATE.IDLE;
+    match.p1.vx = -match.p1.facing * 4.4;
+    match.p2.move = null;
+    match.p2.moveKey = null;
+    match.p2.state = FIGHTER_STATE.IDLE;
+    match.p2.vx = -match.p2.facing * 4.4;
+    addMeter(match.p1, 14);
+    addMeter(match.p2, 14);
+    match.hitstop = 12;
+    triggerShake(match, 4.2, 1, 0.3, 10);
+    pushCallout(match, 0, 'WEAPON CLASH!', '#ffe878', cx, cy - 22);
+    match.events.push({ type: 'parry', slot: 0, x: cx, y: cy, color: '#ffe878' });
+  } else {
+    if (b1.hitbox && boxesOverlap(b1.hitbox, b2.hurtbox)) {
+      match.p1.moveHit = true;
+      const ix = (Math.max(b1.hitbox.x, b2.hurtbox.x) + Math.min(b1.hitbox.x + b1.hitbox.w, b2.hurtbox.x + b2.hurtbox.w)) / 2;
+      const iy = (Math.max(b1.hitbox.y, b2.hurtbox.y) + Math.min(b1.hitbox.y + b1.hitbox.h, b2.hurtbox.y + b2.hurtbox.h)) / 2;
+      applyHit(match, match.p1, match.p2, p2Input, match.p1.move, ix, iy, false);
+    }
+
+    if (b2.hitbox && boxesOverlap(b2.hitbox, b1.hurtbox)) {
+      match.p2.moveHit = true;
+      const ix = (Math.max(b2.hitbox.x, b1.hurtbox.x) + Math.min(b2.hitbox.x + b2.hitbox.w, b1.hurtbox.x + b1.hurtbox.w)) / 2;
+      const iy = (Math.max(b2.hitbox.y, b1.hurtbox.y) + Math.min(b2.hitbox.y + b2.hitbox.h, b1.hurtbox.y + b1.hurtbox.h)) / 2;
+      applyHit(match, match.p2, match.p1, p1Input, match.p2.move, ix, iy, false);
+    }
   }
 
-  if (b2.hitbox && boxesOverlap(b2.hitbox, b1.hurtbox)) {
-    match.p2.moveHit = true;
-    const ix = (Math.max(b2.hitbox.x, b1.hurtbox.x) + Math.min(b2.hitbox.x + b2.hitbox.w, b1.hurtbox.x + b1.hurtbox.w)) / 2;
-    const iy = (Math.max(b2.hitbox.y, b1.hurtbox.y) + Math.min(b2.hitbox.y + b2.hitbox.h, b1.hurtbox.y + b1.hurtbox.h)) / 2;
-    applyHit(match, match.p2, match.p1, p1Input, match.p2.move, ix, iy, false);
+  // Record rolling 32-frame state telemetry for live colored Frame Meter
+  for (const fighter of [match.p1, match.p2]) {
+    let code = 'idle';
+    if (fighter.state === FIGHTER_STATE.ATTACK && fighter.move) {
+      if (fighter.moveFrame < fighter.move.startup) code = 'startup';
+      else if (fighter.moveFrame < fighter.move.startup + fighter.move.active) code = 'active';
+      else code = 'recovery';
+    } else if (fighter.state === FIGHTER_STATE.PARRY_ACTIVE || fighter.state === FIGHTER_STATE.PARRY_SUCCESS) {
+      code = 'parry';
+    } else if (fighter.state === FIGHTER_STATE.BLOCK_STAND || fighter.state === FIGHTER_STATE.BLOCK_CROUCH) {
+      code = 'block';
+    } else if (
+      fighter.state === FIGHTER_STATE.HITSTUN ||
+      fighter.state === FIGHTER_STATE.WALL_BOUNCE ||
+      fighter.state === FIGHTER_STATE.KNOCKDOWN ||
+      fighter.state === FIGHTER_STATE.GUARD_CRUSH
+    ) {
+      code = 'hitstun';
+    }
+    fighter.frameTape.push(code);
+    if (fighter.frameTape.length > 32) fighter.frameTape.shift();
   }
 
   updateProjectiles(match, p1Input, p2Input);

@@ -61,6 +61,7 @@ const ui = {
   p2Index: 1,
   stageIndex: 0,
   showBoxes: false,
+  showTelemetry: false,
   muted: false,
   tick: 0,
   stateTimer: 0,
@@ -84,6 +85,7 @@ if (shotId) {
   ui.stageIndex = shot.stageIndex;
   ui.tick = shot.tick;
   ui.showBoxes = Boolean(shot.showBoxes);
+  ui.showTelemetry = Boolean(shot.showTelemetry);
   ui.bannerText = shot.bannerText || '';
   ui.subBannerText = shot.subBannerText || '';
   ui.bannerColor = shot.bannerColor || '#ffd954';

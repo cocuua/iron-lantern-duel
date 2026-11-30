@@ -134,7 +134,7 @@ export class FighterAI {
     }
 
     const r = Math.random();
-    if ((self.id === 'vespa' || self.id === 'lyra' || self.id === 'bram') && r < 0.36) {
+    if ((self.id === 'vespa' || self.id === 'lyra' || self.id === 'bram' || self.id === 'sora' || self.id === 'tetsun') && r < 0.38) {
       out.special = true;
       out.specialJust = true;
     } else if (r < 0.62) {

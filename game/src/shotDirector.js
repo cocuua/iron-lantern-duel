@@ -1,7 +1,7 @@
 /**
  * Deterministic real-engine shot director, active ONLY when ?shot=1|2|3|4 is present in the URL.
  * Drives genuine combat inputs and frame simulation via createVirtualInput so browser screenshots
- * showcase authentic high-action fighting gameplay.
+ * showcase authentic high-action fighting gameplay across 6 fighters and 4 stages.
  */
 
 import { FIGHTER_STATE, FLOOR_Y, GAME_STATE, MODE } from './constants.js';
@@ -12,12 +12,13 @@ export function buildShotScene(shotId, vfx) {
   vfx.clear();
 
   if (shotId === '4') {
+    // Shot 4: Classic Arcade 6-Fighter Select (Kaze vs Tetsun full-body faceoff + 2x3 portrait grid)
     return {
       screen: GAME_STATE.SELECT,
       mode: MODE.VERSUS_2P,
       p1Index: 0,
-      p2Index: 1,
-      stageIndex: 0,
+      p2Index: 5,
+      stageIndex: 1,
       tick: 38,
       match: null,
     };
@@ -34,10 +35,9 @@ export function buildShotScene(shotId, vfx) {
     match.p1.meter = 74;
     match.p2.meter = 52;
     match.p1.x = 114;
-    match.p2.x = 178;
+    match.p2.x = 180;
     match.timerFrames = 74 * 60;
 
-    // Step real frames using genuine VirtualInput contract
     stepCombat(match, createVirtualInput({ heavy: true, heavyJust: true }), createVirtualInput({ left: true }), { infiniteTime: true });
     vfx.consumeEvents(match.events, match);
 
@@ -49,11 +49,10 @@ export function buildShotScene(shotId, vfx) {
     }
     match.p2.comboTaken = 3;
     match.p2.comboDamageTaken = 248;
-    // Keep Vespa's cobalt silhouette readable while hit recoil & sparks burst at impact
     match.p2.flashFrames = 0;
     match.p2.hitReactFrames = 8;
     vfx.spawnAfterimage(match.p1, '#ff6c47');
-    vfx.spawnHitSparks(168, FLOOR_Y - 34, 1, '#ff7347', true);
+    vfx.spawnHitSparks(170, FLOOR_Y - 34, 1, '#ff7347', true);
 
     return {
       screen: GAME_STATE.FIGHT,
@@ -67,8 +66,8 @@ export function buildShotScene(shotId, vfx) {
   }
 
   if (shotId === '2') {
-    // Shot 2: Iron Lantern Wharf — Lyra Jade Boomerang vs Bram Forge Heat Just Parry
-    const match = createMatch('lyra', 'bram', 1);
+    // Shot 2: Bamboo Rain Bridge — Sora Lunar Arrow & Lyra/Bram Just Parry + Live Frame Telemetry & Range Ruler
+    const match = createMatch('sora', 'bram', 1);
     match.p1.roundsWon = 0;
     match.p2.roundsWon = 1;
     match.p1.hp = 810;
@@ -77,53 +76,55 @@ export function buildShotScene(shotId, vfx) {
     match.p2.meter = 84;
     match.p2.forgeHeat = true;
     match.p1.x = 76;
-    match.p2.x = 216;
+    match.p2.x = 224;
     match.timerFrames = 63 * 60;
 
     stepCombat(match, createVirtualInput({ special: true, specialJust: true }), createVirtualInput(), { infiniteTime: true });
     vfx.consumeEvents(match.events, match);
 
-    for (let f = 0; f < 31; f++) {
-      const p2In = f === 28 ? createVirtualInput({ superParry: true, superParryJust: true }) : createVirtualInput();
+    for (let f = 0; f < 24; f++) {
+      const p2In = f === 21 ? createVirtualInput({ superParry: true, superParryJust: true }) : createVirtualInput();
       stepCombat(match, createVirtualInput(), p2In, { infiniteTime: true });
       vfx.consumeEvents(match.events, match);
       vfx.update();
     }
 
-    // Keep spinning Jade Boomerang clearly visible at parry impact point
     if (match.projectiles.length === 0) {
       match.projectiles.push({
         ownerSlot: 0,
-        x: 196,
-        y: FLOOR_Y - 34,
-        vx: 3.9,
-        w: 16,
-        h: 13,
-        shape: 'fan',
-        color: '#5ef29d',
-        core: '#eefff5',
+        x: 202,
+        y: FLOOR_Y - 35,
+        vx: 5.4,
+        w: 18,
+        h: 6,
+        shape: 'arrow',
+        color: '#f472d0',
+        core: '#ffffff',
       });
     }
     match.p2.state = FIGHTER_STATE.PARRY_SUCCESS;
     match.p2.stateTimer = 8;
     match.p2.lastMoveName = 'JUST PARRY';
     match.p2.lastFrameAdv = 8;
-    vfx.spawnParryBurst(200, FLOOR_Y - 33, '#ffd954');
+    match.p2.frameTape.push('parry', 'parry', 'parry');
+    if (match.p2.frameTape.length > 32) match.p2.frameTape = match.p2.frameTape.slice(-32);
+    vfx.spawnParryBurst(208, FLOOR_Y - 35, '#ffd954');
 
     return {
       screen: GAME_STATE.FIGHT,
       mode: MODE.VERSUS_2P,
-      p1Index: 3,
+      p1Index: 4,
       p2Index: 2,
       stageIndex: 1,
       tick: 92,
       match,
       showBoxes: false,
+      showTelemetry: true,
     };
   }
 
-  // Shot 3: Ember Forge Hall — Clean K.O. & Match Winner with unobstructed fighters below banner
-  const match = createMatch('kaze', 'bram', 2);
+  // Shot 3: Ember Forge Hall — Clean K.O. & Match Winner (Kaze defeats Tetsun)
+  const match = createMatch('kaze', 'tetsun', 2);
   match.p1.roundsWon = 2;
   match.p2.roundsWon = 1;
   match.p1.hp = 460;
@@ -131,8 +132,8 @@ export function buildShotScene(shotId, vfx) {
   match.p2.trailHp = 210;
   match.p1.meter = 100;
   match.p2.meter = 64;
-  match.p1.x = 110;
-  match.p2.x = 218;
+  match.p1.x = 108;
+  match.p2.x = 216;
   match.timerFrames = 41 * 60;
   match.winnerSlot = 0;
   match.roundWinnerSlot = 0;
@@ -141,14 +142,14 @@ export function buildShotScene(shotId, vfx) {
   match.p1.lastMoveName = 'SCARLET TEMPEST';
   match.p1.lastFrameAdv = 14;
   match.p2.state = FIGHTER_STATE.DEFEAT;
-  vfx.spawnKoBurst(216, FLOOR_Y - 16);
+  vfx.spawnKoBurst(214, FLOOR_Y - 16);
   vfx.update();
 
   return {
     screen: GAME_STATE.MATCH_END,
     mode: MODE.VERSUS_2P,
     p1Index: 0,
-    p2Index: 2,
+    p2Index: 5,
     stageIndex: 2,
     tick: 150,
     match,

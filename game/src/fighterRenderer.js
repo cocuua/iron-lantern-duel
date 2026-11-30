@@ -1,176 +1,520 @@
 /**
- * High-detail 16-bit martial-arts fighter renderer (50-56px logical sprites):
- * - Tapered warrior torso, flared hakama/coat hems, rounded pixel heads, dynamic scarf/cape
- * - Wide bent-knee martial stance with foreground lit leg vs background shaded leg depth occlusion
- * - Detailed iconic weapons, multi-layered crescent/lance smear arcs, EX afterimages & trait auras
+ * Anatomical 16-bit arcade fighter renderer with automatic 1px pixel-outline pass:
+ * - Renders tapered warrior anatomy, flared hakama/coats, angled limbs, capes, headgear,
+ *   and 6 iconic weapons onto a pixel-grid sprite scratch buffer, then applies a razor-sharp
+ *   1px silhouette outline around the entire warrior (zero blocky rectangle seams!).
+ * - Supports 6 fighters (Kaze, Vespa, Bram, Lyra, Sora, Tetsun), multi-layer blade smears,
+ *   EX/Dash ghosts, trait auras, and optional Training Hitbox/Hurtbox overlays.
  */
 
 import { FIGHTER_STATE, FLOOR_Y } from './constants.js';
 import { getFighterBoxes } from './combat.js';
 import { drawCustomProjectile } from './pixelSprites.js';
 
-function px(ctx, x, y, w, h, color) {
+const SPR_W = 128;
+const SPR_H = 96;
+const SPR_ORIGIN_X = 64;
+const SPR_ORIGIN_Y = 82;
+
+const spriteBuf = document.createElement('canvas');
+spriteBuf.width = SPR_W;
+spriteBuf.height = SPR_H;
+const sctx = spriteBuf.getContext('2d', { willReadFrequently: true });
+sctx.imageSmoothingEnabled = false;
+
+const outlinedBuf = document.createElement('canvas');
+outlinedBuf.width = SPR_W;
+outlinedBuf.height = SPR_H;
+const octx = outlinedBuf.getContext('2d');
+octx.imageSmoothingEnabled = false;
+
+function hexToRgb(hex) {
+  const h = hex.replace('#', '');
+  return [
+    parseInt(h.slice(0, 2), 16) || 16,
+    parseInt(h.slice(2, 4), 16) || 12,
+    parseInt(h.slice(4, 6), 16) || 20,
+  ];
+}
+
+function drawPoly(ctx, pts, color) {
   ctx.fillStyle = color;
-  ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
-}
-
-function drawShadedLimb(ctx, x, y, w, h, main, hi, dark, outline) {
-  px(ctx, x - 1, y - 1, w + 2, h + 2, outline);
-  px(ctx, x, y, w, h, main);
-  if (w >= 4) {
-    px(ctx, x, y, 1, h, hi);
-    px(ctx, x + w - 1, y, 1, h, dark);
+  ctx.beginPath();
+  ctx.moveTo(Math.round(pts[0][0]), Math.round(pts[0][1]));
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(Math.round(pts[i][0]), Math.round(pts[i][1]));
   }
-  if (h >= 4) {
-    px(ctx, x, y, w, 1, hi);
-    px(ctx, x, y + h - 1, w, 1, dark);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawLimbSegment(ctx, x1, y1, x2, y2, thickness, color, hiColor = null) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.max(1, Math.hypot(dx, dy));
+  const nx = (-dy / len) * (thickness * 0.5);
+  const ny = (dx / len) * (thickness * 0.5);
+  drawPoly(
+    ctx,
+    [
+      [x1 + nx, y1 + ny],
+      [x2 + nx, y2 + ny],
+      [x2 - nx, y2 - ny],
+      [x1 - nx, y1 - ny],
+    ],
+    color
+  );
+  if (hiColor) {
+    drawPoly(
+      ctx,
+      [
+        [x1 + nx, y1 + ny],
+        [x2 + nx, y2 + ny],
+        [x2 + nx * 0.25, y2 + ny * 0.25],
+        [x1 + nx * 0.25, y1 + ny * 0.25],
+      ],
+      hiColor
+    );
   }
 }
 
-function drawRoundedPixelBox(ctx, x, y, w, h, main, hi, dark, outline) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Corner-trimmed outline for organic 16-bit silhouette instead of boxy rectangles
-  px(ctx, rx, ry - 1, w, h + 2, outline);
-  px(ctx, rx - 1, ry, w + 2, h, outline);
-  px(ctx, rx, ry, w, h, main);
-  px(ctx, rx + 1, ry, Math.max(1, w - 2), 1, hi);
-  px(ctx, rx, ry + 1, 1, Math.max(1, h - 2), hi);
-  px(ctx, rx + w - 1, ry + 1, 1, Math.max(1, h - 2), dark);
-  px(ctx, rx + 1, ry + h - 1, Math.max(1, w - 2), 1, dark);
+function stampPixelOutline(outlineHex) {
+  const src = sctx.getImageData(0, 0, SPR_W, SPR_H);
+  const out = octx.createImageData(SPR_W, SPR_H);
+  const d = src.data;
+  const o = out.data;
+  const [or, og, ob] = hexToRgb(outlineHex);
+
+  // Threshold alpha to crisp 0 or 255 (100% hard pixel art edges, zero AA fuzz!)
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] >= 120) {
+      d[i + 3] = 255;
+      o[i] = d[i];
+      o[i + 1] = d[i + 1];
+      o[i + 2] = d[i + 2];
+      o[i + 3] = 255;
+    } else {
+      d[i + 3] = 0;
+    }
+  }
+
+  // 4-neighbor 1px crisp dark silhouette outline pass
+  for (let y = 1; y < SPR_H - 1; y++) {
+    const row = y * SPR_W;
+    for (let x = 1; x < SPR_W - 1; x++) {
+      const idx = (row + x) * 4;
+      if (d[idx + 3] === 255) continue;
+      if (
+        d[idx - 4 + 3] === 255 ||
+        d[idx + 4 + 3] === 255 ||
+        d[idx - SPR_W * 4 + 3] === 255 ||
+        d[idx + SPR_W * 4 + 3] === 255
+      ) {
+        o[idx] = or;
+        o[idx + 1] = og;
+        o[idx + 2] = ob;
+        o[idx + 3] = 255;
+      }
+    }
+  }
+
+  octx.putImageData(out, 0, 0);
 }
 
-function drawWeaponRig(ctx, f, handX, handY, pose, pal, compact = false) {
+function drawWeaponLocal(ctx, f, hx, hy, pose, pal, compact) {
   const wType = f.spec.weapon;
   ctx.save();
-  ctx.translate(Math.round(handX), Math.round(handY));
-  ctx.scale(f.facing, 1);
+  ctx.translate(Math.round(hx), Math.round(hy));
 
   if (wType === 'halberd') {
-    const angle = compact
-      ? -1.05
-      : pose === 'thrust'
-        ? 0
-        : pose === 'overhead'
-          ? -0.92
-          : pose === 'low'
-            ? 0.34
-            : pose === 'block'
-              ? -1.3
-              : -0.36;
-    ctx.rotate(angle);
-    const shaftLen = compact ? 34 : 46;
-    px(ctx, -16, -2, shaftLen + 2, 4, pal.outline);
-    px(ctx, -15, -1, shaftLen, 2, '#73442a');
-    px(ctx, -14, -1, shaftLen - 2, 1, '#a66942');
-    const tipBase = shaftLen - 18;
-    // Crimson spear tassel
-    px(ctx, tipBase - 2, 2, 5, 6, pal.outline);
-    px(ctx, tipBase - 1, 2, 3, 5, pal.primary);
-    px(ctx, tipBase, 3, 1, 3, pal.trim);
-    // Curved crescent halberd blade
-    px(ctx, tipBase + 2, -7, 16, 12, pal.outline);
-    px(ctx, tipBase + 3, -6, 14, 9, pal.weaponDark);
-    px(ctx, tipBase + 4, -6, 12, 5, pal.weaponMain);
-    px(ctx, tipBase + 6, -6, 11, 2, pal.weaponEdge);
-    px(ctx, tipBase + 15, -3, 5, 4, pal.outline);
-    px(ctx, tipBase + 15, -2, 4, 2, pal.weaponEdge);
-    px(ctx, tipBase + 1, -3, 4, 6, pal.trim);
+    const a = compact ? -1.05 : pose === 'thrust' ? 0 : pose === 'overhead' ? -0.92 : pose === 'low' ? 0.34 : pose === 'block' ? -1.3 : -0.34;
+    ctx.rotate(a);
+    const len = compact ? 32 : 46;
+    drawLimbSegment(ctx, -15, 0, len - 14, 0, 2.5, '#73442a', '#a86c43');
+    const tip = len - 14;
+    // Crimson ribbon tassel
+    drawPoly(ctx, [[tip - 4, 1], [tip, 1], [tip - 1, 7], [tip - 5, 6]], pal.primary);
+    ctx.fillStyle = pal.trim;
+    ctx.fillRect(tip - 3, 2, 2, 4);
+    // Sweeping crescent halberd blade
+    drawPoly(ctx, [[tip - 2, -2], [tip + 14, -6], [tip + 19, -1], [tip + 11, 4], [tip, 2]], pal.weaponDark);
+    drawPoly(ctx, [[tip, -2], [tip + 13, -6], [tip + 18, -1], [tip + 8, 1]], pal.weaponMain);
+    drawPoly(ctx, [[tip + 4, -4], [tip + 14, -6], [tip + 19, -1], [tip + 12, -2]], pal.weaponEdge);
+    ctx.fillStyle = pal.trim;
+    ctx.fillRect(tip - 3, -3, 3, 6);
   } else if (wType === 'twinBlades') {
-    const angle = compact ? -0.75 : pose === 'thrust' ? 0.08 : pose === 'overhead' ? -1.1 : pose === 'block' ? -1.2 : -0.4;
-    ctx.rotate(angle);
-    px(ctx, -4, -3, 25, 6, pal.outline);
-    px(ctx, -3, -2, 5, 4, pal.trim);
-    px(ctx, 2, -2, 18, 4, pal.weaponDark);
-    px(ctx, 3, -2, 17, 2, pal.weaponMain);
-    px(ctx, 6, -2, 14, 1, pal.weaponEdge);
-    px(ctx, 18, -3, 3, 2, pal.weaponEdge);
+    const a = compact ? -0.8 : pose === 'thrust' ? 0.08 : pose === 'overhead' ? -1.1 : pose === 'block' ? -1.2 : -0.4;
+    ctx.rotate(a);
+    // Sleek curved energy katana
+    ctx.fillStyle = pal.trim;
+    ctx.fillRect(-3, -2, 4, 4);
+    drawPoly(ctx, [[1, -2], [19, -4], [24, -1], [17, 2], [1, 2]], pal.weaponDark);
+    drawPoly(ctx, [[2, -2], [19, -4], [23, -1], [14, 0]], pal.weaponMain);
+    drawPoly(ctx, [[5, -2], [19, -4], [24, -1], [17, -2]], pal.weaponEdge);
   } else if (wType === 'hammer') {
-    const angle = compact ? -0.9 : pose === 'thrust' ? 0.24 : pose === 'overhead' ? -1.15 : pose === 'block' ? -1.35 : 0.36;
-    ctx.rotate(angle);
-    const hLen = compact ? 20 : 28;
-    px(ctx, -8, -3, hLen + 2, 6, pal.outline);
-    px(ctx, -7, -2, hLen, 4, '#593b2a');
-    px(ctx, -6, -2, hLen - 2, 1, '#8c6145');
-    const headX = hLen - 11;
-    px(ctx, headX, -11, 16, 22, pal.outline);
-    px(ctx, headX + 1, -10, 14, 20, pal.weaponDark);
-    px(ctx, headX + 2, -9, 11, 16, pal.weaponMain);
-    const edgeCol = f.forgeHeat ? '#fff099' : pal.weaponEdge;
-    const coreCol = f.forgeHeat ? '#ff6a26' : pal.trim;
-    px(ctx, headX + 10, -9, 5, 18, edgeCol);
-    px(ctx, headX + 4, -4, 6, 8, coreCol);
-    px(ctx, headX + 5, -2, 4, 4, '#fff2b3');
+    const a = compact ? -0.88 : pose === 'thrust' ? 0.24 : pose === 'overhead' ? -1.15 : pose === 'block' ? -1.32 : 0.35;
+    ctx.rotate(a);
+    const len = compact ? 18 : 26;
+    drawLimbSegment(ctx, -7, 0, len - 6, 0, 3.5, '#593b2a', '#8c6145');
+    const headX = len - 8;
+    // Chamfered octagonal foundry warhammer head
+    drawPoly(ctx, [
+      [headX, -9], [headX + 12, -11], [headX + 16, -8], [headX + 16, 8],
+      [headX + 12, 11], [headX, 9],
+    ], pal.weaponDark);
+    drawPoly(ctx, [
+      [headX + 2, -8], [headX + 11, -9], [headX + 14, -6], [headX + 14, 6],
+      [headX + 11, 8], [headX + 2, 7],
+    ], pal.weaponMain);
+    const edge = f.forgeHeat ? '#fff3a1' : pal.weaponEdge;
+    const core = f.forgeHeat ? '#ff5c1c' : pal.trim;
+    ctx.fillStyle = edge;
+    ctx.fillRect(headX + 11, -8, 4, 16);
+    ctx.fillStyle = core;
+    ctx.fillRect(headX + 4, -4, 6, 8);
+    ctx.fillStyle = '#fff5bd';
+    ctx.fillRect(headX + 5, -2, 4, 4);
   } else if (wType === 'jadeFans') {
     const open = compact || pose === 'thrust' || pose === 'overhead' || pose === 'block';
-    const w = open ? 15 : 11;
-    const h = open ? 15 : 6;
-    px(ctx, -2, -h / 2 - 1, w + 3, h + 2, pal.outline);
-    px(ctx, -1, -h / 2, w + 1, h, pal.weaponDark);
-    px(ctx, 0, -h / 2 + 1, w - 1, h - 2, pal.weaponMain);
-    px(ctx, w - 4, -h / 2 + 1, 4, h - 2, pal.weaponEdge);
     if (open) {
-      px(ctx, 2, -3, w - 4, 1, pal.primaryDark);
-      px(ctx, 2, 0, w - 4, 1, pal.primaryDark);
-      px(ctx, 2, 3, w - 4, 1, pal.primaryDark);
+      drawPoly(ctx, [[-1, 0], [11, -9], [16, -4], [16, 4], [11, 9]], pal.weaponDark);
+      drawPoly(ctx, [[1, 0], [10, -7], [15, -3], [15, 3], [10, 7]], pal.weaponMain);
+      drawPoly(ctx, [[10, -7], [15, -3], [15, 3], [10, 7], [12, 0]], pal.weaponEdge);
+      ctx.fillStyle = pal.primaryDark;
+      ctx.fillRect(4, -3, 7, 1);
+      ctx.fillRect(4, 0, 8, 1);
+      ctx.fillRect(4, 3, 7, 1);
+      ctx.fillStyle = pal.trim;
+      ctx.fillRect(-2, -2, 4, 4);
+    } else {
+      drawLimbSegment(ctx, -2, 0, 11, -4, 3, pal.weaponMain, pal.weaponEdge);
     }
-    px(ctx, -1, -2, 4, 4, pal.trim);
+  } else if (wType === 'moonBow') {
+    const a = compact ? -0.25 : pose === 'thrust' ? 0 : pose === 'overhead' ? -0.6 : -0.15;
+    ctx.rotate(a);
+    // Elegant crescent lunar bow with glowing bowstring
+    drawPoly(ctx, [
+      [0, -16], [6, -13], [11, -5], [11, 5], [6, 13], [0, 16],
+      [4, 11], [7, 4], [7, -4], [4, -11],
+    ], pal.weaponDark);
+    drawPoly(ctx, [
+      [2, -15], [6, -12], [10, -4], [10, 4], [6, 12], [2, 15],
+      [5, 10], [8, 3], [8, -3], [5, -10],
+    ], pal.weaponMain);
+    ctx.fillStyle = pal.weaponEdge;
+    ctx.fillRect(1, -13, 1, 26);
+    if (pose === 'thrust') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, -1, 16, 2);
+    }
+  } else if (wType === 'chainSickle') {
+    const a = compact ? -0.65 : pose === 'thrust' ? 0.1 : pose === 'overhead' ? -1.0 : -0.35;
+    ctx.rotate(a);
+    // Steel kusarigama sickle + hanging golden chain weight
+    drawLimbSegment(ctx, -4, 4, 5, -6, 3, '#543525', '#87573b');
+    drawPoly(ctx, [[3, -7], [15, -10], [20, -4], [14, -2], [7, -4]], pal.weaponMain);
+    drawPoly(ctx, [[6, -8], [15, -10], [20, -4], [14, -5]], pal.weaponEdge);
+    // Chain links extending forward during thrust or hanging cleanly in compact pose
+    const links = compact ? 3 : pose === 'thrust' ? 9 : 4;
+    for (let i = 1; i <= links; i++) {
+      const lx = pose === 'thrust' ? 4 + i * 5 : -3 - i * 3;
+      const ly = pose === 'thrust' ? -2 + Math.sin(i * 0.9) * 2 : 5 + i * 3;
+      ctx.fillStyle = i % 2 === 0 ? pal.trim : pal.primaryLight;
+      ctx.fillRect(Math.round(lx), Math.round(ly), 3, 2);
+    }
   }
 
   ctx.restore();
 }
 
-function drawHeadAndGear(ctx, f, hx, hy, hw, hh, pal) {
-  drawRoundedPixelBox(ctx, hx, hy, hw, hh, pal.skin, pal.skin, pal.skinDark, pal.outline);
-
-  // Expressive face & headband / scarf collar
-  const eyeX = f.facing === 1 ? hx + hw - 4 : hx + 2;
-  px(ctx, eyeX, hy + 4, 2, 2, pal.outline);
-  px(ctx, eyeX + (f.facing === 1 ? 1 : 0), hy + 4, 1, 1, '#ffffff');
-  // Chin / collar scarf wrap
-  px(ctx, hx - 1, hy + hh - 2, hw + 2, 3, pal.outline);
-  px(ctx, hx, hy + hh - 1, hw, 2, pal.primaryDark);
+function drawHeadLocal(ctx, f, hx, hy, pal) {
+  // Anatomical oval warrior head + neck + jaw shadow
+  ctx.fillStyle = pal.skinDark;
+  ctx.fillRect(hx - 2, hy + 4, 4, 4);
+  drawPoly(ctx, [
+    [hx - 4, hy - 5], [hx + 4, hy - 5], [hx + 5, hy - 2], [hx + 4, hy + 4],
+    [hx + 1, hy + 5], [hx - 3, hy + 4], [hx - 5, hy],
+  ], pal.skin);
+  // Cheek & jaw shading
+  drawPoly(ctx, [[hx - 4, hy + 2], [hx + 3, hy + 3], [hx + 1, hy + 5], [hx - 3, hy + 4]], pal.skinDark);
+  // Sharp martial eye
+  ctx.fillStyle = pal.outline;
+  ctx.fillRect(hx + 1, hy - 1, 3, 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(hx + 2, hy - 1, 1, 1);
 
   const hg = f.spec.headgear;
   if (hg === 'kasa') {
-    // Wide conical ronin kasa with shadow across brow
-    px(ctx, hx, hy, hw, 2, pal.skinDark);
-    px(ctx, hx - 9, hy - 2, hw + 18, 4, pal.outline);
-    px(ctx, hx - 8, hy - 1, hw + 16, 2, pal.trim);
-    px(ctx, hx - 5, hy - 5, hw + 10, 4, pal.outline);
-    px(ctx, hx - 4, hy - 4, hw + 8, 3, pal.primary);
-    px(ctx, hx - 2, hy - 7, hw + 4, 3, pal.outline);
-    px(ctx, hx - 1, hy - 6, hw + 2, 2, pal.trim);
+    // Sweeping arched ronin bamboo kasa hat casting cool shadow over brow
+    ctx.fillStyle = pal.skinDark;
+    ctx.fillRect(hx - 4, hy - 4, 9, 2);
+    drawPoly(ctx, [[hx - 14, hy - 3], [hx, hy - 11], [hx + 14, hy - 3], [hx + 11, hy - 1], [hx - 11, hy - 1]], pal.trim);
+    drawPoly(ctx, [[hx - 9, hy - 4], [hx, hy - 10], [hx + 9, hy - 4]], pal.primary);
+    drawPoly(ctx, [[hx - 4, hy - 8], [hx, hy - 11], [hx + 4, hy - 8]], pal.trim);
   } else if (hg === 'visor') {
-    // Sleek cyber-shinobi hood, twin hair spikes & glowing visor
-    px(ctx, hx - 2, hy - 4, hw + 4, 6, pal.outline);
-    px(ctx, hx - 1, hy - 3, hw + 2, 4, pal.secondary);
-    px(ctx, hx + (f.facing === 1 ? -5 : hw + 1), hy - 3, 5, 3, pal.primary);
-    px(ctx, hx + (f.facing === 1 ? -3 : hw), hy, 3, 2, pal.accent);
-    // Glowing cyan visor
-    px(ctx, hx + (f.facing === 1 ? 3 : 1), hy + 3, 6, 3, pal.outline);
-    px(ctx, hx + (f.facing === 1 ? 4 : 2), hy + 4, 5, 2, pal.accent);
-    px(ctx, hx + (f.facing === 1 ? 6 : 2), hy + 4, 2, 1, '#ffffff');
+    // Swept aerodynamic shinobi hood & twin hair fins + glowing cyan visor
+    drawPoly(ctx, [[hx - 7, hy - 6], [hx + 4, hy - 7], [hx + 6, hy - 2], [hx - 5, hy - 1]], pal.secondary);
+    drawPoly(ctx, [[hx - 10, hy - 5], [hx - 4, hy - 7], [hx - 4, hy - 2]], pal.primary);
+    drawPoly(ctx, [[hx - 8, hy - 1], [hx - 3, hy - 2], [hx - 4, hy + 2]], pal.accent);
+    ctx.fillStyle = pal.outline;
+    ctx.fillRect(hx - 1, hy - 2, 6, 3);
+    ctx.fillStyle = pal.accent;
+    ctx.fillRect(hx, hy - 1, 5, 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(hx + 2, hy - 1, 2, 1);
   } else if (hg === 'helm') {
-    // Horned foundry iron helm with glowing forge slit
-    drawRoundedPixelBox(ctx, hx - 1, hy - 3, hw + 2, hh + 2, pal.secondary, pal.weaponMain, pal.secondaryDark, pal.outline);
-    px(ctx, hx - 5, hy - 6, 5, 4, pal.outline);
-    px(ctx, hx - 4, hy - 5, 3, 3, pal.trim);
-    px(ctx, hx + hw, hy - 6, 5, 4, pal.outline);
-    px(ctx, hx + hw + 1, hy - 5, 3, 3, pal.trim);
-    px(ctx, hx + (f.facing === 1 ? 4 : 1), hy + 3, 6, 3, pal.outline);
-    px(ctx, hx + (f.facing === 1 ? 5 : 2), hy + 4, 4, 2, '#ffae33');
-    px(ctx, hx + (f.facing === 1 ? 7 : 2), hy + 4, 2, 1, '#fff2b3');
+    // Sculpted foundry iron war-helm with sweeping golden bull horns
+    drawPoly(ctx, [[hx - 6, hy - 6], [hx + 6, hy - 6], [hx + 7, hy + 4], [hx + 2, hy + 6], [hx - 5, hy + 5]], pal.secondary);
+    drawPoly(ctx, [[hx - 5, hy - 6], [hx + 5, hy - 6], [hx + 5, hy - 2], [hx - 5, hy - 2]], pal.weaponMain);
+    drawPoly(ctx, [[hx - 6, hy - 5], [hx - 11, hy - 10], [hx - 6, hy - 9], [hx - 4, hy - 4]], pal.trim);
+    drawPoly(ctx, [[hx + 5, hy - 5], [hx + 10, hy - 10], [hx + 6, hy - 9], [hx + 3, hy - 4]], pal.trim);
+    ctx.fillStyle = pal.outline;
+    ctx.fillRect(hx - 1, hy - 1, 7, 3);
+    ctx.fillStyle = '#ffae33';
+    ctx.fillRect(hx, hy, 5, 2);
+    ctx.fillStyle = '#fff3b8';
+    ctx.fillRect(hx + 2, hy, 2, 1);
   } else if (hg === 'crest') {
-    // Flowing dark hair, side locks, gold hairpiece & jade plume
-    px(ctx, hx - 2, hy - 2, hw + 4, 5, pal.outline);
-    px(ctx, hx - 1, hy - 1, hw + 2, 3, '#1f2b30');
-    px(ctx, hx + (f.facing === 1 ? -2 : hw - 1), hy + 2, 3, 6, '#1f2b30');
-    px(ctx, hx + 2, hy - 6, hw - 4, 5, pal.outline);
-    px(ctx, hx + 3, hy - 5, hw - 6, 3, '#2d3f47');
-    px(ctx, hx + 1, hy - 4, hw - 2, 2, pal.trim);
-    px(ctx, hx + Math.floor(hw / 2) - 1, hy - 9, 3, 5, pal.accent);
+    // Sweeping dark hair silhouette + side lock + jade crown pin
+    drawPoly(ctx, [[hx - 6, hy - 5], [hx + 5, hy - 6], [hx + 5, hy - 2], [hx - 4, hy - 2], [hx - 7, hy + 4]], '#1c2b30');
+    drawPoly(ctx, [[hx - 3, hy - 10], [hx + 3, hy - 10], [hx + 4, hy - 5], [hx - 4, hy - 5]], '#283d45');
+    ctx.fillStyle = pal.trim;
+    ctx.fillRect(hx - 4, hy - 6, 8, 2);
+    drawPoly(ctx, [[hx - 1, hy - 13], [hx + 2, hy - 13], [hx + 1, hy - 7], [hx - 2, hy - 7]], pal.accent);
+  } else if (hg === 'hood') {
+    // Pointed ranger cowl + silver crescent clasp
+    drawPoly(ctx, [[hx - 9, hy - 3], [hx - 4, hy - 9], [hx + 5, hy - 7], [hx + 6, hy - 2], [hx - 5, hy + 4]], pal.primary);
+    drawPoly(ctx, [[hx - 7, hy - 3], [hx - 3, hy - 8], [hx + 4, hy - 6], [hx - 3, hy - 2]], pal.primaryLight);
+    ctx.fillStyle = pal.trim;
+    ctx.fillRect(hx + 1, hy - 6, 3, 2);
+  } else if (hg === 'oniMask') {
+    // Fierce horned Oni war mask + wild flowing silver-white mane
+    drawPoly(ctx, [[hx - 11, hy - 4], [hx - 4, hy - 9], [hx + 2, hy - 7], [hx - 6, hy + 5]], '#e8edf5');
+    drawPoly(ctx, [[hx - 5, hy - 5], [hx + 5, hy - 5], [hx + 6, hy + 4], [hx + 1, hy + 6], [hx - 4, hy + 4]], pal.primary);
+    // White fangs & golden horns
+    drawPoly(ctx, [[hx - 2, hy - 5], [hx - 4, hy - 10], [hx, hy - 6]], pal.trim);
+    drawPoly(ctx, [[hx + 3, hy - 5], [hx + 6, hy - 10], [hx + 5, hy - 5]], pal.trim);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(hx + 1, hy - 2, 3, 2);
+    ctx.fillRect(hx + 1, hy + 2, 2, 2);
+    ctx.fillRect(hx + 4, hy + 2, 1, 2);
   }
+}
+
+function renderFighterToScratch(f, pal, compact) {
+  sctx.clearRect(0, 0, SPR_W, SPR_H);
+
+  const isHeavy = f.id === 'bram';
+  const crouching =
+    f.state === FIGHTER_STATE.CROUCH ||
+    f.state === FIGHTER_STATE.BLOCK_CROUCH ||
+    (f.state === FIGHTER_STATE.ATTACK && f.moveKey === 'low');
+  const knocked = f.state === FIGHTER_STATE.KNOCKDOWN || f.state === FIGHTER_STATE.DEFEAT;
+  const blocking =
+    f.state === FIGHTER_STATE.BLOCK_STAND ||
+    f.state === FIGHTER_STATE.BLOCK_CROUCH ||
+    f.state === FIGHTER_STATE.PARRY_ACTIVE ||
+    f.state === FIGHTER_STATE.PARRY_SUCCESS;
+
+  const ox = SPR_ORIGIN_X;
+  const oy = SPR_ORIGIN_Y;
+
+  if (knocked) {
+    // Expressive sprawled defeat pose with bent knee, arched back & dropped weapon
+    drawLimbSegment(sctx, ox + 4, oy - 5, ox + 17, oy - 8, 5, pal.primaryDark);
+    drawLimbSegment(sctx, ox + 17, oy - 8, ox + 22, oy - 2, 5, pal.secondaryDark);
+    drawPoly(sctx, [[ox - 12, oy - 10], [ox + 10, oy - 11], [ox + 12, oy - 2], [ox - 10, oy - 2]], pal.primary);
+    drawPoly(sctx, [[ox - 6, oy - 9], [ox + 6, oy - 9], [ox + 6, oy - 4], [ox - 6, oy - 4]], pal.secondary);
+    sctx.fillStyle = pal.trim;
+    sctx.fillRect(ox - 1, oy - 10, 3, 8);
+    drawLimbSegment(sctx, ox + 6, oy - 4, ox + 15, oy - 12, 5.5, pal.primary, pal.primaryLight);
+    drawLimbSegment(sctx, ox + 15, oy - 12, ox + 19, oy - 2, 5, pal.secondary, pal.trim);
+    drawHeadLocal(sctx, f, ox - 16, oy - 6, pal);
+    drawWeaponLocal(sctx, f, ox - 4, oy - 7, 'thrust', pal, true);
+    return;
+  }
+
+  const walkStep = Math.floor(f.animTick / 7) % 4;
+  const isWalking = f.state === FIGHTER_STATE.WALK_F || f.state === FIGHTER_STATE.WALK_B;
+  const idleBob = f.state === FIGHTER_STATE.IDLE ? Math.round(Math.sin(f.animTick * 0.14) * 1.3) : 0;
+
+  // Dynamic upper-body pitch, arm extension, and martial stance parameters
+  let torsoLean = 0;
+  let hipDrop = crouching ? 12 : 0;
+  let weaponPose = 'ready';
+  let handOffX = 11;
+  let handOffY = 4;
+
+  if (f.state === FIGHTER_STATE.HITSTUN || f.state === FIGHTER_STATE.WALL_BOUNCE || f.state === FIGHTER_STATE.GUARD_CRUSH) {
+    torsoLean = -8;
+    handOffX = -6;
+    handOffY = -6;
+  } else if (blocking) {
+    torsoLean = -4;
+    hipDrop = 3;
+    weaponPose = 'block';
+    handOffX = 13;
+    handOffY = -4;
+  } else if (f.state === FIGHTER_STATE.DASH_F) {
+    torsoLean = 9;
+    hipDrop = 4;
+    handOffX = 8;
+  } else if (f.state === FIGHTER_STATE.DASH_B) {
+    torsoLean = -6;
+    hipDrop = 2;
+  } else if (f.state === FIGHTER_STATE.ATTACK && f.move) {
+    const mf = f.moveFrame;
+    if (mf < f.move.startup) {
+      torsoLean = -6;
+      weaponPose = 'overhead';
+      handOffX = -4;
+      handOffY = -8;
+    } else if (mf < f.move.startup + f.move.active) {
+      torsoLean = 9;
+      hipDrop = f.moveKey === 'low' ? 12 : 3;
+      weaponPose = f.moveKey === 'low' ? 'low' : f.move.antiAir ? 'overhead' : 'thrust';
+      handOffX = 19;
+      handOffY = f.moveKey === 'low' ? 11 : -2;
+    } else {
+      torsoLean = 3;
+      handOffX = 12;
+    }
+  } else if (f.state === FIGHTER_STATE.VICTORY) {
+    torsoLean = -2;
+    weaponPose = 'overhead';
+    handOffX = 7;
+    handOffY = -14;
+  }
+
+  const hipX = ox + Math.round(torsoLean * 0.25);
+  const hipY = oy - (isHeavy ? 21 : 19) + hipDrop + idleBob;
+  const shoulderX = ox + torsoLean;
+  const shoulderY = hipY - (isHeavy ? 18 : 16);
+
+  // Flowing multi-segmented cape / martial scarf behind warrior
+  const w1 = Math.round(Math.sin(f.animTick * 0.2) * 3);
+  const w2 = Math.round(Math.cos(f.animTick * 0.22) * 4);
+  drawPoly(sctx, [
+    [shoulderX - 4, shoulderY + 1],
+    [shoulderX - 15, shoulderY + 4 + w1],
+    [shoulderX - 24, shoulderY + 10 + w2],
+    [shoulderX - 18, shoulderY + 15 + w2],
+    [shoulderX - 7, shoulderY + 9 + w1],
+  ], pal.primaryDark);
+  drawPoly(sctx, [
+    [shoulderX - 5, shoulderY + 2],
+    [shoulderX - 15, shoulderY + 5 + w1],
+    [shoulderX - 22, shoulderY + 9 + w2],
+    [shoulderX - 14, shoulderY + 11 + w1],
+  ], pal.accent);
+
+  // 4-frame angled martial gait (shaded back leg vs lit front leg)
+  const gait = [
+    { bkx: -6, bfx: -11, fkx: 8, ffx: 11, bl: 0, fl: 0 },
+    { bkx: 4, bfx: 2, fkx: -6, ffx: -10, bl: 4, fl: 0 },
+    { bkx: 7, bfx: 10, fkx: -4, ffx: -7, bl: 0, fl: 0 },
+    { bkx: -5, bfx: -9, fkx: 9, ffx: 12, bl: 0, fl: 4 },
+  ];
+  const g = isWalking ? gait[walkStep] : { bkx: -6, bfx: -11, fkx: 8, ffx: 11, bl: 0, fl: 0 };
+  const legT = isHeavy ? 7 : 5.5;
+
+  // Back leg (hip -> knee -> shin -> boot, shaded darker for depth)
+  const bkX = hipX + g.bkx;
+  const bkY = Math.round((hipY + oy) * 0.5) - g.bl;
+  const bfX = ox + g.bfx;
+  const bfY = oy - 2 - g.bl;
+  drawLimbSegment(sctx, hipX - 2, hipY, bkX, bkY, legT, pal.primaryDark);
+  drawLimbSegment(sctx, bkX, bkY, bfX, bfY, legT - 0.8, pal.primaryDark);
+  drawPoly(sctx, [[bfX - 3, bfY - 2], [bfX + 5, bfY - 1], [bfX + 6, bfY + 2], [bfX - 3, bfY + 2]], pal.secondaryDark);
+
+  // Back arm behind torso
+  drawLimbSegment(sctx, shoulderX - 4, shoulderY + 3, shoulderX - 11, shoulderY + 10, 4.5, pal.primaryDark);
+  sctx.fillStyle = pal.secondaryDark;
+  sctx.fillRect(shoulderX - 13, shoulderY + 9, 4, 4);
+
+  // Flared warrior hakama / armored tassets draping smoothly over hips
+  const skirtW = isHeavy ? 12 : 9;
+  drawPoly(sctx, [
+    [hipX - skirtW + 1, hipY - 2],
+    [hipX + skirtW - 1, hipY - 2],
+    [hipX + skirtW + 4, hipY + 9],
+    [hipX - skirtW - 3, hipY + 9],
+  ], pal.primaryDark);
+  drawPoly(sctx, [
+    [hipX - skirtW + 3, hipY - 1],
+    [hipX + skirtW - 2, hipY - 1],
+    [hipX + skirtW + 1, hipY + 7],
+    [hipX - skirtW, hipY + 7],
+  ], pal.primary);
+  // Central gold tabard strip
+  drawPoly(sctx, [[hipX - 2, hipY], [hipX + 2, hipY], [hipX + 3, hipY + 8], [hipX - 1, hipY + 8]], pal.trim);
+
+  // Tapered athletic warrior torso (broad shoulders -> narrow belted waist)
+  const sw = isHeavy ? 11 : 8;
+  const ww = isHeavy ? 8 : 6;
+  drawPoly(sctx, [
+    [shoulderX - sw, shoulderY],
+    [shoulderX + sw, shoulderY],
+    [hipX + ww, hipY],
+    [hipX - ww, hipY],
+  ], pal.primary);
+  // Lit front chest contour
+  drawPoly(sctx, [
+    [shoulderX, shoulderY],
+    [shoulderX + sw, shoulderY],
+    [hipX + ww, hipY],
+    [hipX + 1, hipY],
+  ], pal.primaryLight);
+  // Diagonal martial tunic / armored breastplate
+  drawPoly(sctx, [
+    [shoulderX - sw + 3, shoulderY + 2],
+    [shoulderX + sw - 2, shoulderY + 2],
+    [hipX + ww - 2, hipY - 3],
+    [hipX - ww + 3, hipY - 3],
+  ], pal.secondary);
+  drawLimbSegment(sctx, shoulderX - sw + 3, shoulderY + 2, hipX + ww - 3, hipY - 3, 2, pal.primaryDark);
+  // Sash belt + bright clasp
+  drawLimbSegment(sctx, hipX - ww - 1, hipY - 1, hipX + ww + 1, hipY - 1, 3, pal.trim);
+  sctx.fillStyle = '#ffffff';
+  sctx.fillRect(hipX - 1, hipY - 2, 3, 3);
+
+  // Front leg (hip -> bent knee -> armored shin -> boot, brightly lit in foreground!)
+  const fkX = hipX + g.fkx;
+  const fkY = Math.round((hipY + oy) * 0.5) - g.fl;
+  const ffX = ox + g.ffx;
+  const ffY = oy - 2 - g.fl;
+  drawLimbSegment(sctx, hipX + 2, hipY, fkX, fkY, legT, pal.primary, pal.primaryLight);
+  drawLimbSegment(sctx, fkX, fkY, ffX, ffY, legT - 0.6, pal.primary, pal.primaryLight);
+  // Gold shin wrap & armored boot
+  drawLimbSegment(sctx, fkX, fkY + 2, ffX, ffY - 2, 2.5, pal.trim);
+  drawPoly(sctx, [[ffX - 3, ffY - 2], [ffX + 6, ffY - 1], [ffX + 7, ffY + 2], [ffX - 3, ffY + 2]], pal.secondary);
+  sctx.fillStyle = pal.trim;
+  sctx.fillRect(ffX + 1, ffY - 1, 4, 2);
+
+  // Sculpted shoulder pauldron
+  drawPoly(sctx, [
+    [shoulderX + 2, shoulderY - 3],
+    [shoulderX + sw + 3, shoulderY - 1],
+    [shoulderX + sw + 2, shoulderY + 5],
+    [shoulderX + 1, shoulderY + 4],
+  ], pal.primaryLight);
+  sctx.fillStyle = pal.trim;
+  sctx.fillRect(shoulderX + 3, shoulderY - 2, sw - 2, 2);
+
+  // Head & iconic silhouette headgear
+  drawHeadLocal(sctx, f, shoulderX + 2, shoulderY - 7, pal);
+
+  // Front arm (shoulder -> elbow -> gauntlet) & weapon rig
+  const handX = shoulderX + handOffX;
+  const handY = shoulderY + 5 + handOffY;
+  const elbowX = Math.round((shoulderX + handX) * 0.5) - 2;
+  const elbowY = Math.round((shoulderY + handY) * 0.5) + 3;
+  drawLimbSegment(sctx, shoulderX + 4, shoulderY + 3, elbowX, elbowY, 4.5, pal.primary, pal.primaryLight);
+  drawLimbSegment(sctx, elbowX, elbowY, handX, handY, 4.2, pal.secondary, pal.trim);
+  sctx.fillStyle = pal.trim;
+  sctx.fillRect(handX - 2, handY - 2, 4, 4);
+
+  drawWeaponLocal(sctx, f, handX, handY, weaponPose, pal, compact);
 }
 
 function drawSlashArc(ctx, f, moveFrame, move, pal) {
@@ -185,26 +529,34 @@ function drawSlashArc(ctx, f, moveFrame, move, pal) {
 
   ctx.save();
   if (f.spec.weapon === 'halberd' && !move.antiAir) {
-    const len = hb.w + 10;
-    const sx = dir === 1 ? f.x + 8 : f.x - 8 - len;
-    px(ctx, sx, cy - 4, len, 8, pal.primaryDark);
-    px(ctx, sx + (dir === 1 ? 4 : 2), cy - 3, len - 6, 6, mainCol);
-    px(ctx, sx + (dir === 1 ? 10 : 0), cy - 1, len - 10, 2, '#ffffff');
-    const tipX = dir === 1 ? sx + len : sx - 4;
-    px(ctx, tipX, cy - 6, 3, 12, mainCol);
-    px(ctx, tipX + dir, cy - 3, 2, 6, '#ffffff');
+    const len = hb.w + 12;
+    const sx = dir === 1 ? f.x + 10 : f.x - 10 - len;
+    ctx.fillStyle = pal.primaryDark;
+    ctx.fillRect(Math.round(sx), Math.round(cy - 5), Math.round(len), 10);
+    ctx.fillStyle = mainCol;
+    ctx.fillRect(Math.round(sx + (dir === 1 ? 4 : 2)), Math.round(cy - 3), Math.round(len - 6), 6);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(Math.round(sx + (dir === 1 ? 10 : 0)), Math.round(cy - 1), Math.round(len - 10), 2);
+    const tipX = Math.round(dir === 1 ? sx + len : sx - 5);
+    ctx.fillStyle = mainCol;
+    ctx.fillRect(tipX, Math.round(cy - 8), 3, 16);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(tipX + dir, Math.round(cy - 4), 2, 8);
   } else {
-    const rx = Math.min(34, Math.max(16, Math.round(hb.w * 0.55)));
-    const ry = Math.min(24, Math.max(12, Math.round(hb.h * 0.65)));
-    for (let i = -5; i <= 5; i++) {
-      const a = i * 0.24;
+    const rx = Math.min(36, Math.max(18, Math.round(hb.w * 0.56)));
+    const ry = Math.min(26, Math.max(13, Math.round(hb.h * 0.65)));
+    for (let i = -6; i <= 6; i++) {
+      const a = i * 0.22;
       const ox = Math.round(Math.cos(a) * rx * dir);
       const oy = Math.round(Math.sin(a) * ry);
-      const thick = 6 - Math.floor(Math.abs(i) / 2);
-      px(ctx, cx + ox - thick / 2, cy + oy - thick / 2, thick + 2, thick, pal.primaryDark);
-      px(ctx, cx + ox - thick / 2 + 1, cy + oy - thick / 2 + 1, thick, Math.max(2, thick - 2), mainCol);
-      if (Math.abs(i) <= 3) {
-        px(ctx, cx + ox, cy + oy - 1, Math.max(2, thick - 2), 2, '#ffffff');
+      const thick = 7 - Math.floor(Math.abs(i) / 2);
+      ctx.fillStyle = pal.primaryDark;
+      ctx.fillRect(Math.round(cx + ox - thick / 2), Math.round(cy + oy - thick / 2), thick + 2, thick);
+      ctx.fillStyle = mainCol;
+      ctx.fillRect(Math.round(cx + ox - thick / 2 + 1), Math.round(cy + oy - thick / 2 + 1), thick, Math.max(2, thick - 2));
+      if (Math.abs(i) <= 4) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(Math.round(cx + ox), Math.round(cy + oy - 1), Math.max(2, thick - 2), 2);
       }
     }
   }
@@ -214,6 +566,7 @@ function drawSlashArc(ctx, f, moveFrame, move, pal) {
 export function drawFighter(ctx, f, options = {}) {
   const isGhost = Boolean(options.ghostColor);
   const compact = Boolean(options.compactWeapon);
+  const scale = options.scale ?? 1;
   const pal = isGhost
     ? {
         outline: options.ghostColor,
@@ -249,11 +602,6 @@ export function drawFighter(ctx, f, options = {}) {
       : f.spec.palette;
 
   const isHeavy = f.id === 'bram';
-  const crouching =
-    f.state === FIGHTER_STATE.CROUCH ||
-    f.state === FIGHTER_STATE.BLOCK_CROUCH ||
-    (f.state === FIGHTER_STATE.ATTACK && f.moveKey === 'low');
-  const knocked = f.state === FIGHTER_STATE.KNOCKDOWN || f.state === FIGHTER_STATE.DEFEAT;
   const blocking =
     f.state === FIGHTER_STATE.BLOCK_STAND ||
     f.state === FIGHTER_STATE.BLOCK_CROUCH ||
@@ -264,184 +612,41 @@ export function drawFighter(ctx, f, options = {}) {
   if (isGhost) ctx.globalAlpha = options.ghostAlpha ?? 0.35;
 
   // Ground shadow
-  if (!isGhost) {
+  if (!isGhost && scale === 1) {
     const shadowScale = Math.max(0.42, 1 - (FLOOR_Y - f.y) / 140);
-    const sw = Math.round((isHeavy ? 34 : 26) * shadowScale);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    const sw = Math.round((isHeavy ? 38 : 30) * shadowScale);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
     ctx.fillRect(Math.round(f.x - sw / 2), FLOOR_Y - 1, sw, 4);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
-    ctx.fillRect(Math.round(f.x - sw / 2 - 2), FLOOR_Y, sw + 4, 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.26)';
+    ctx.fillRect(Math.round(f.x - sw / 2 - 3), FLOOR_Y, sw + 6, 2);
   }
 
-  // Expressive knocked-down / defeated fighter pose
-  if (knocked) {
-    const dir = f.facing;
-    const gx = Math.round(f.x);
-    const gy = Math.round(f.y);
-    drawShadedLimb(ctx, gx + dir * 9, gy - 8, 12, 6, pal.primaryDark, pal.primary, pal.primaryDark, pal.outline);
-    drawRoundedPixelBox(ctx, gx - 12, gy - 11, 21, 10, pal.primary, pal.primaryLight, pal.primaryDark, pal.outline);
-    px(ctx, gx - 8, gy - 9, 13, 6, pal.secondary);
-    px(ctx, gx - 10, gy - 6, 17, 2, pal.trim);
-    drawShadedLimb(ctx, gx + dir * 10, gy - 11, 10, 6, pal.primary, pal.primaryLight, pal.primaryDark, pal.outline);
-    const headX = dir === 1 ? gx - 21 : gx + 10;
-    drawRoundedPixelBox(ctx, headX, gy - 10, 10, 9, pal.skin, pal.skin, pal.skinDark, pal.outline);
-    px(ctx, headX + 2, gy - 7, 5, 2, pal.outline);
-    drawWeaponRig(ctx, f, gx - dir * 5, gy - 7, 'thrust', pal, true);
-    ctx.restore();
-    return;
-  }
+  // Render anatomical warrior + crisp 1px silhouette outline to offscreen scratch
+  renderFighterToScratch(f, pal, compact);
+  stampPixelOutline(pal.outline);
 
-  const walkStep = Math.floor(f.animTick / 7) % 4;
-  const isWalking = f.state === FIGHTER_STATE.WALK_F || f.state === FIGHTER_STATE.WALK_B;
-  const idleBob = f.state === FIGHTER_STATE.IDLE && Math.floor(f.animTick / 16) % 2 === 1 ? 1 : 0;
+  ctx.save();
+  ctx.translate(Math.round(f.x), Math.round(f.y));
+  ctx.scale(f.facing * scale, scale);
+  ctx.drawImage(outlinedBuf, -SPR_ORIGIN_X, -SPR_ORIGIN_Y);
+  ctx.restore();
 
-  let leanX = 0;
-  let weaponPose = 'ready';
-  let frontArmExt = 7;
-  let frontArmYOff = 0;
-
-  if (f.state === FIGHTER_STATE.HITSTUN || f.state === FIGHTER_STATE.WALL_BOUNCE || f.state === FIGHTER_STATE.GUARD_CRUSH) {
-    leanX = -f.facing * (f.hitReactFrames > 3 ? 6 : 3);
-    frontArmExt = -3;
-    frontArmYOff = -4;
-  } else if (blocking) {
-    leanX = -f.facing * 3;
-    weaponPose = 'block';
-    frontArmExt = 9;
-    frontArmYOff = -4;
-  } else if (f.state === FIGHTER_STATE.DASH_F) {
-    leanX = f.facing * 6;
-    frontArmExt = 4;
-  } else if (f.state === FIGHTER_STATE.DASH_B) {
-    leanX = -f.facing * 4;
-    frontArmExt = 2;
-  } else if (f.state === FIGHTER_STATE.ATTACK && f.move) {
-    const mf = f.moveFrame;
-    if (mf < f.move.startup) {
-      leanX = -f.facing * 4;
-      weaponPose = 'overhead';
-      frontArmExt = -3;
-      frontArmYOff = -5;
-    } else if (mf < f.move.startup + f.move.active) {
-      leanX = f.facing * 6;
-      weaponPose = f.moveKey === 'low' ? 'low' : f.move.antiAir ? 'overhead' : 'thrust';
-      frontArmExt = 15;
-      frontArmYOff = f.moveKey === 'low' ? 10 : -2;
-    } else {
-      leanX = f.facing * 2;
-      weaponPose = 'ready';
-      frontArmExt = 7;
-    }
-  } else if (f.state === FIGHTER_STATE.VICTORY) {
-    weaponPose = 'overhead';
-    frontArmExt = 4;
-    frontArmYOff = -12;
-  }
-
-  const baseX = Math.round(f.x + leanX);
-  const footY = Math.round(f.y);
-  const torsoW = isHeavy ? 18 : 14;
-  const torsoH = crouching ? 14 : isHeavy ? 20 : 18;
-  const legH = crouching ? 10 : isHeavy ? 18 : 17;
-  const torsoY = footY - legH - torsoH + idleBob;
-  const torsoX = baseX - Math.floor(torsoW / 2);
-
-  // Flowing two-segment martial sash / scarf behind torso
-  const wave1 = Math.round(Math.sin(f.animTick * 0.2) * 2);
-  const wave2 = Math.round(Math.cos(f.animTick * 0.22) * 3);
-  const backDir = -f.facing;
-  drawRoundedPixelBox(ctx, baseX + backDir * 10 - 3, torsoY + 2 + wave1, 8, 5, pal.primaryDark, pal.accent, pal.primaryDark, pal.outline);
-  drawRoundedPixelBox(ctx, baseX + backDir * 17 - 3, torsoY + 5 + wave2, 7, 4, pal.accent, pal.trim, pal.primaryDark, pal.outline);
-
-  // Dynamic bent-knee martial stance (wide planted feet, not stiff straight sticks!)
-  const gait = [
-    { bKneeX: -5, bFootX: -7, fKneeX: 6, fFootX: 8, bl: 0, fl: 0 },
-    { bKneeX: 2, bFootX: 1, fKneeX: -5, fFootX: -7, bl: 3, fl: 0 },
-    { bKneeX: 5, bFootX: 7, fKneeX: -4, fFootX: -5, bl: 0, fl: 0 },
-    { bKneeX: -4, bFootX: -6, fKneeX: 6, fFootX: 8, bl: 0, fl: 3 },
-  ];
-  const g = isWalking ? gait[walkStep] : { bKneeX: -5, bFootX: -8, fKneeX: 6, fFootX: 8, bl: 0, fl: 0 };
-  const legW = isHeavy ? 6 : 5;
-  const halfLeg = Math.floor(legH / 2);
-
-  // Back leg: thigh -> knee -> angled shin -> boot (darker shaded for clear depth!)
-  const bThighX = baseX + g.bKneeX * f.facing - Math.floor(legW / 2);
-  const bFootX = baseX + g.bFootX * f.facing - Math.floor(legW / 2);
-  drawShadedLimb(ctx, bThighX, footY - legH - g.bl, legW, halfLeg + 1, pal.primaryDark, pal.primaryDark, pal.outline, pal.outline);
-  drawShadedLimb(ctx, bFootX, footY - halfLeg - g.bl, legW, halfLeg - 2, pal.primaryDark, pal.secondaryDark, pal.outline, pal.outline);
-  drawShadedLimb(ctx, bFootX - (f.facing === -1 ? 2 : 0), footY - 4 - g.bl, legW + 2, 4, pal.secondaryDark, pal.secondaryDark, pal.outline, pal.outline);
-
-  // Back arm
-  const backArmX = torsoX + (f.facing === 1 ? -4 : torsoW - 2);
-  drawRoundedPixelBox(ctx, backArmX, torsoY + 3, 6, 9, pal.primaryDark, pal.secondaryDark, pal.outline, pal.outline);
-
-  // Flared martial hakama / coat skirt hem overlapping upper thighs
-  drawRoundedPixelBox(ctx, torsoX - 2, torsoY + torsoH - 4, torsoW + 4, 8, pal.primaryDark, pal.primary, pal.outline, pal.outline);
-  px(ctx, torsoX, torsoY + torsoH - 3, torsoW, 5, pal.primary);
-  px(ctx, baseX - 1, torsoY + torsoH - 2, 2, 6, pal.trim);
-
-  // Tapered upper warrior torso + oblique gi lapel + armored shoulders
-  drawRoundedPixelBox(ctx, torsoX, torsoY, torsoW, torsoH - 2, pal.primary, pal.primaryLight, pal.primaryDark, pal.outline);
-  // Broad shoulder flare
-  drawRoundedPixelBox(ctx, torsoX - 2, torsoY, torsoW + 4, 6, pal.primary, pal.primaryLight, pal.primaryDark, pal.outline);
-  // Diagonal lapel tunic & chestplate
-  px(ctx, torsoX + 3, torsoY + 2, torsoW - 6, torsoH - 7, pal.secondary);
-  px(ctx, torsoX + 4, torsoY + 2, torsoW - 8, 2, pal.secondaryDark);
-  px(ctx, torsoX + 4, torsoY + 5, 2, torsoH - 10, pal.primaryDark);
-  // Sash belt + gold buckle
-  px(ctx, torsoX - 1, torsoY + torsoH - 5, torsoW + 2, 3, pal.trim);
-  px(ctx, baseX - 2, torsoY + torsoH - 5, 4, 3, '#ffffff');
-  // Front shoulder pauldron
-  drawRoundedPixelBox(
-    ctx,
-    torsoX + (f.facing === 1 ? torsoW - 5 : -2),
-    torsoY - 1,
-    7,
-    6,
-    pal.primaryLight,
-    pal.trim,
-    pal.primaryDark,
-    pal.outline
-  );
-
-  // Front leg: bent thigh -> forward shin -> armored boot (lit foreground depth!)
-  const fThighX = baseX + g.fKneeX * f.facing - Math.floor(legW / 2);
-  const fFootX = baseX + g.fFootX * f.facing - Math.floor(legW / 2);
-  drawShadedLimb(ctx, fThighX, footY - legH - g.fl, legW, halfLeg + 1, pal.primary, pal.primaryLight, pal.primaryDark, pal.outline);
-  drawShadedLimb(ctx, fFootX, footY - halfLeg - g.fl, legW, halfLeg - 2, pal.primary, pal.primaryLight, pal.primaryDark, pal.outline);
-  px(ctx, fFootX, footY - 8 - g.fl, legW, 2, pal.trim);
-  drawShadedLimb(ctx, fFootX - (f.facing === -1 ? 2 : 0), footY - 4 - g.fl, legW + 2, 4, pal.secondary, pal.trim, pal.secondaryDark, pal.outline);
-
-  // Head & iconic silhouette headgear
-  const headW = isHeavy ? 12 : 10;
-  const headH = 10;
-  const headX = baseX - Math.floor(headW / 2) + f.facing;
-  const headY = torsoY - headH - 1;
-  drawHeadAndGear(ctx, f, headX, headY, headW, headH, pal);
-
-  // Front arm forearm & gauntlet + weapon rig
-  const handX = baseX + f.facing * frontArmExt;
-  const handY = torsoY + 7 + frontArmYOff;
-  drawRoundedPixelBox(ctx, Math.min(baseX, handX) - 1, handY - 2, Math.abs(handX - baseX) + 4, 5, pal.primary, pal.primaryLight, pal.primaryDark, pal.outline);
-  drawRoundedPixelBox(ctx, handX - 3, handY - 3, 6, 6, pal.secondary, pal.trim, pal.secondaryDark, pal.outline);
-  drawWeaponRig(ctx, f, handX, handY, weaponPose, pal, compact);
-
-  if (!isGhost && f.state === FIGHTER_STATE.ATTACK && f.move) {
+  if (!isGhost && scale === 1 && f.state === FIGHTER_STATE.ATTACK && f.move) {
     drawSlashArc(ctx, f, f.moveFrame, f.move, pal);
   }
 
-  // Distinct readable Guard Shield / Just Parry aura / Jade Counter / Volt Mark / Forge Heat
-  if (!isGhost) {
+  if (!isGhost && scale === 1) {
     if (blocking) {
       const isParry = f.state === FIGHTER_STATE.PARRY_ACTIVE || f.state === FIGHTER_STATE.PARRY_SUCCESS;
-      const sx = Math.round(f.x + f.facing * 15);
+      const sx = Math.round(f.x + f.facing * 17);
       const sy = Math.round(f.y - 31);
-      ctx.fillStyle = isParry ? 'rgba(255, 217, 84, 0.28)' : 'rgba(107, 227, 255, 0.22)';
-      ctx.fillRect(sx - 4, sy - 14, 8, 28);
+      ctx.fillStyle = isParry ? 'rgba(255, 217, 84, 0.30)' : 'rgba(107, 227, 255, 0.24)';
+      ctx.fillRect(sx - 4, sy - 15, 8, 30);
       ctx.strokeStyle = isParry ? '#ffd954' : '#7ae8ff';
       ctx.lineWidth = 1;
-      ctx.strokeRect(sx - 4.5, sy - 14.5, 9, 29);
-      px(ctx, sx - 1, sy - 11, 2, 22, '#ffffff');
+      ctx.strokeRect(sx - 4.5, sy - 15.5, 9, 31);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(sx - 1, sy - 12, 2, 24);
     } else if (f.state === FIGHTER_STATE.ATTACK && f.move?.counterStance) {
       ctx.strokeStyle = '#75ffaf';
       ctx.lineWidth = 1;
@@ -450,16 +655,20 @@ export function drawFighter(ctx, f, options = {}) {
 
     if (f.voltMarkTimer > 0) {
       const vy = Math.round(f.y - 28 + Math.sin(f.animTick * 0.35) * 4);
-      px(ctx, f.x - 12, vy, 24, 1, '#63f2ff');
-      px(ctx, f.x - 8, vy - 2, 3, 5, '#ffffff');
-      px(ctx, f.x + 6, vy - 2, 3, 5, '#63f2ff');
+      ctx.fillStyle = '#63f2ff';
+      ctx.fillRect(Math.round(f.x - 12), vy, 24, 1);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(Math.round(f.x - 8), vy - 2, 3, 5);
+      ctx.fillStyle = '#63f2ff';
+      ctx.fillRect(Math.round(f.x + 6), vy - 2, 3, 5);
     }
 
     if (f.id === 'bram' && f.forgeHeat) {
-      for (let i = 0; i < 4; i++) {
-        const fx = f.x + Math.round(Math.sin(f.animTick * 0.18 + i * 1.6) * 14);
-        const fy = f.y - 12 - ((f.animTick + i * 11) % 38);
-        px(ctx, fx, fy, 2, 2, i % 2 === 0 ? '#ffd059' : '#ff6a26');
+      for (let i = 0; i < 5; i++) {
+        const fx = f.x + Math.round(Math.sin(f.animTick * 0.18 + i * 1.4) * 15);
+        const fy = f.y - 12 - ((f.animTick + i * 11) % 40);
+        ctx.fillStyle = i % 2 === 0 ? '#ffd059' : '#ff6a26';
+        ctx.fillRect(Math.round(fx), Math.round(fy), 2, 2);
       }
     }
 

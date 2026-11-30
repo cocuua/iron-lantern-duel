@@ -1,7 +1,6 @@
 /**
- * Hand-crafted pixel sprite matrices cached to offscreen canvases:
- * - 16x16 fighter HUD portraits with distinct silhouettes & lighting
- * - Crisp custom projectile sprites (Shock Kunai, Quake Wave, Jade Boomerang Fan)
+ * Hand-crafted 16x16 pixel portraits for all 6 original fighters and custom projectile sprites.
+ * Cached to offscreen canvases for zero per-frame allocation overhead.
  */
 
 const PORTRAIT_GRIDS = {
@@ -77,6 +76,42 @@ const PORTRAIT_GRIDS = {
     'oDDDDAAAAAAADDDo',
     'oooooooooooooooo',
   ],
+  sora: [
+    '....oooooooo....',
+    '...oPPPLLLPPo...',
+    '..oPPLSSSSSLPo..',
+    '.oPPLSDDDDDSLPo.',
+    '.oPPDDssssDDPPo.',
+    '.oPPDskooskDPPo.',
+    '.oPPDssssssDPPo.',
+    '..oPPDssssDPPo..',
+    '..oDDTTTTTTDDo..',
+    '.oPPLSSSSSSLPPo.',
+    'oPPPLSSATSSLPPPo',
+    'oPPLLSAeeASLPPPo',
+    'oPPDDSSSSSSDDPPo',
+    'oPDDDTTTTTTDDDPo',
+    'oDDDDPPPPPPDDDDo',
+    'oooooooooooooooo',
+  ],
+  tetsun: [
+    '..oo..oooo..oo..',
+    '.oeeooSSSSooeeo.',
+    '.oeSSoPPPPoSSeo.',
+    '..oSSPPPPPPSSo..',
+    '..oPPLPPPPLPPo..',
+    '..oPPTTkkTTPPo..',
+    '..oPPeePPeePPo..',
+    '..oPPDDDDDDPPo..',
+    '.oSSoPeTTPeoSSo.',
+    'oSSDDPPPPPPDDSSo',
+    'oSSDPPLTTLPPDSSo',
+    'oSSDDPPTTPPDDSSo',
+    'oDDDDTTTTTTDDDDo',
+    'oDDPPSSSSSSPPDDo',
+    'oDDDDAAAAAAADDDo',
+    'oooooooooooooooo',
+  ],
 };
 
 const portraitCache = new Map();
@@ -130,38 +165,50 @@ export function drawCustomProjectile(ctx, proj, tick) {
   ctx.translate(cx, cy);
 
   if (proj.shape === 'fan') {
-    // Spinning 16-bit Jade Boomerang Fan
     const angle = (tick * 0.42) * dir;
     ctx.rotate(angle);
     ctx.fillStyle = '#091712';
-    ctx.fillRect(-7, -7, 14, 14);
+    ctx.fillRect(-8, -8, 16, 16);
     ctx.fillStyle = '#156a46';
-    ctx.fillRect(-6, -6, 12, 12);
+    ctx.fillRect(-7, -7, 14, 14);
     ctx.fillStyle = '#5ef29d';
-    ctx.fillRect(-5, -5, 10, 5);
-    ctx.fillRect(-5, 1, 10, 4);
+    ctx.fillRect(-6, -6, 12, 5);
+    ctx.fillRect(-6, 1, 12, 5);
     ctx.fillStyle = '#eefff5';
-    ctx.fillRect(-6, -2, 12, 2);
-    ctx.fillRect(-2, -6, 2, 12);
+    ctx.fillRect(-7, -2, 14, 2);
+    ctx.fillRect(-2, -7, 2, 14);
     ctx.fillStyle = '#ffd954';
     ctx.fillRect(-2, -2, 4, 4);
   } else if (proj.shape === 'kunai') {
-    // High-speed electric shock kunai with jagged tail
     ctx.scale(dir, 1);
     ctx.fillStyle = '#0a0f1c';
-    ctx.fillRect(-8, -4, 16, 8);
+    ctx.fillRect(-9, -4, 18, 8);
     ctx.fillStyle = '#2d82ff';
-    ctx.fillRect(-7, -2, 6, 4);
+    ctx.fillRect(-8, -2, 7, 4);
     ctx.fillStyle = '#66f7ff';
-    ctx.fillRect(-2, -3, 8, 6);
+    ctx.fillRect(-2, -3, 9, 6);
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, -1, 8, 2);
-    // Electric arcs trailing behind
+    ctx.fillRect(0, -1, 9, 2);
     ctx.fillStyle = '#99fbff';
-    ctx.fillRect(-11, (tick % 4) - 2, 4, 1);
-    ctx.fillRect(-14, 1 - (tick % 3), 3, 1);
+    ctx.fillRect(-13, (tick % 4) - 2, 5, 1);
+    ctx.fillRect(-16, 1 - (tick % 3), 4, 1);
+  } else if (proj.shape === 'arrow') {
+    // High-velocity crescent starlight arrow with glowing trail
+    ctx.scale(dir, 1);
+    ctx.fillStyle = '#120b1f';
+    ctx.fillRect(-12, -3, 24, 6);
+    ctx.fillStyle = '#8e4ef2';
+    ctx.fillRect(-11, -2, 14, 4);
+    ctx.fillStyle = proj.color;
+    ctx.fillRect(-8, -2, 18, 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-6, -1, 17, 2);
+    // Crescent arrowhead
+    ctx.fillStyle = '#ffb8eb';
+    ctx.fillRect(7, -4, 3, 8);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(9, -2, 3, 4);
   } else if (proj.shape === 'wave') {
-    // Rising molten foundry shockwave ridge
     ctx.scale(dir, 1);
     ctx.fillStyle = '#160e0a';
     ctx.fillRect(-10, -7, 20, 14);
