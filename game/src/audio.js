@@ -106,6 +106,12 @@ export class SoundEngine {
     this._playTone({ type: 'square', freq: 1318, endFreq: 1975, duration: 0.14, gain: 0.08, delay: 0.02 });
   }
 
+  playClash() {
+    this._playTone({ type: 'square', freq: 1560, endFreq: 880, duration: 0.14, gain: 0.14 });
+    this._playTone({ type: 'triangle', freq: 2093, endFreq: 1174, duration: 0.16, gain: 0.1, delay: 0.02 });
+    this._playNoise(0.09, 0.11, 3600);
+  }
+
   playSuper() {
     this._playTone({ type: 'sawtooth', freq: 220, endFreq: 880, duration: 0.24, gain: 0.14 });
     this._playTone({ type: 'square', freq: 440, endFreq: 1320, duration: 0.22, gain: 0.09, delay: 0.04 });
@@ -126,6 +132,7 @@ export class SoundEngine {
       else if (ev.type === 'hit') this.playHit(ev.heavy);
       else if (ev.type === 'block') this.playBlock();
       else if (ev.type === 'parry' || ev.type === 'guardCrush') this.playParry();
+      else if (ev.type === 'clash') this.playClash();
       else if (ev.type === 'ex') this.playParry();
       else if (ev.type === 'dash') this.playSwing();
       else if (ev.type === 'super') this.playSuper();

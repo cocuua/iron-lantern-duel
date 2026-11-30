@@ -37,6 +37,16 @@ function px(ctx, x, y, w, h, color) {
   ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
 }
 
+function drawWarmGlow(ctx, x, y, r, colorInner, colorOuter) {
+  const g = ctx.createRadialGradient(Math.round(x), Math.round(y), 1, Math.round(x), Math.round(y), r);
+  g.addColorStop(0, colorInner);
+  g.addColorStop(1, colorOuter);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(Math.round(x), Math.round(y), r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function drawBandedSky(ctx, colors) {
   const bands = [0, 38, 76, 114, FLOOR_Y];
   for (let i = 0; i < colors.length; i++) {
@@ -134,6 +144,7 @@ function drawCrimsonMoon(ctx, tick) {
   for (let x = 18; x < LOGIC_W; x += 36) px(ctx, x, FLOOR_Y - 16, 3, 16, '#28263b');
 
   for (const lx of [54, 160, 266]) {
+    drawWarmGlow(ctx, lx, FLOOR_Y - 28, 20, 'rgba(255, 190, 88, 0.24)', 'rgba(255, 140, 48, 0)');
     px(ctx, lx - 1, FLOOR_Y - 34, 3, 34, '#242236');
     px(ctx, lx - 6, FLOOR_Y - 36, 13, 3, '#393652');
     px(ctx, lx - 4, FLOOR_Y - 33, 9, 10, '#171524');
@@ -193,6 +204,7 @@ function drawBambooBridge(ctx, tick) {
 
   // Warm hanging paper lanterns on bridge posts
   for (const lx of [68, 252]) {
+    drawWarmGlow(ctx, lx + 2, FLOOR_Y - 34, 24, 'rgba(255, 202, 102, 0.26)', 'rgba(255, 150, 52, 0)');
     px(ctx, lx + 1, FLOOR_Y - 44, 2, 24, '#2c181c');
     px(ctx, lx - 3, FLOOR_Y - 40, 10, 12, '#171014');
     const col = (Math.floor(tick / 12 + lx) % 2) === 0 ? '#f7b852' : '#de9738';
@@ -280,6 +292,7 @@ function drawEmberCourtyard(ctx, tick) {
   }
 
   for (const bx of [76, 244]) {
+    drawWarmGlow(ctx, bx, FLOOR_Y - 26, 28, 'rgba(255, 164, 68, 0.28)', 'rgba(220, 68, 24, 0)');
     px(ctx, bx - 9, FLOOR_Y - 18, 18, 18, '#302429');
     px(ctx, bx - 11, FLOOR_Y - 22, 22, 5, '#47363d');
     const fh = 7 + (Math.floor(tick / 5 + bx) % 4);

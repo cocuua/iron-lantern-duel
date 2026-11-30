@@ -7,6 +7,7 @@
 import { FIGHTER_STATE, FLOOR_Y, GAME_STATE, MODE } from './constants.js';
 import { createMatch, stepCombat } from './combat.js';
 import { createVirtualInput } from './input.js';
+import { getMove } from './moves.js';
 
 export function buildShotScene(shotId, vfx) {
   vfx.clear();
@@ -102,6 +103,12 @@ export function buildShotScene(shotId, vfx) {
         core: '#ffffff',
       });
     }
+    match.p1.state = FIGHTER_STATE.ATTACK;
+    match.p1.moveKey = 'specialNeutral';
+    match.p1.move = getMove('sora', 'specialNeutral');
+    match.p1.moveFrame = 11;
+    vfx.rings.push({ x: match.p1.x + 22, y: FLOOR_Y - 35, r: 9, maxR: 16, life: 6, maxLife: 9, color: '#ffb8eb', shape: 'diamond' });
+
     match.p2.state = FIGHTER_STATE.PARRY_SUCCESS;
     match.p2.stateTimer = 8;
     match.p2.lastMoveName = 'JUST PARRY';

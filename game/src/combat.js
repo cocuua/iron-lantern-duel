@@ -955,7 +955,7 @@ export function stepCombat(match, p1Input, p2Input, options = {}) {
     match.hitstop = 12;
     triggerShake(match, 4.2, 1, 0.3, 10);
     pushCallout(match, 0, 'WEAPON CLASH!', '#ffe878', cx, cy - 22);
-    match.events.push({ type: 'parry', slot: 0, x: cx, y: cy, color: '#ffe878' });
+    match.events.push({ type: 'clash', slot: 0, x: cx, y: cy, color: '#ffe878' });
   } else {
     if (b1.hitbox && boxesOverlap(b1.hitbox, b2.hurtbox)) {
       match.p1.moveHit = true;
